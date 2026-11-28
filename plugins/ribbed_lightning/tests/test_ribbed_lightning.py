@@ -86,15 +86,17 @@ def make_layer(plugin, density="15%"):
     top = Surface(SurfaceType.stTop, ExPolygon(Polygon(rectangle(-15, -15, 15, 15))))
     top.bridge_angle, top.thickness = 1.25, 0.2
     region = LayerRegion([Surface(SurfaceType.stInternal, sparse), top],
-                         {"sparse_infill_density": density, "sparse_infill_line_width": "0.45"})
+                         {"sparse_infill_density": density, "sparse_infill_line_width": "0.45",
+                          "internal_solid_infill_line_width": "0.42"})
     return Layer([region]), region, sparse.area()
 
 
-def run(plugin, layers, step="posPrepareInfill", config=None):
+def run(plugin, layers, step="posPrepareInfill", config=None, narrow="1"):
     from conftest import Context, PrintObject, Step
     capability = plugin.RibbedLightning()
     capability.config = json.dumps(config or {})
-    return capability.execute(Context(getattr(Step, step), PrintObject(layers), {"nozzle_diameter": "0.4"}))
+    print_config = {"nozzle_diameter": "0.4", "detect_narrow_internal_solid_infill": narrow}
+    return capability.execute(Context(getattr(Step, step), PrintObject(layers), print_config))
 
 
 def test_ribs_are_cut_out_of_the_sparse_infill_as_solid_strips(plugin):
@@ -109,13 +111,11 @@ def test_ribs_are_cut_out_of_the_sparse_infill_as_solid_strips(plugin):
     # Nothing is lost or added: the cells and the ribs together cover the sparse area.
     covered = sum(s.expolygon.area() for s in cells + ribs)
     assert abs(covered - area) < 1e-4 * area
-    # Every rib is a strip two infill lines wide, 0.9 mm: its area over its length.
-    from conftest import ShapelyPolygon
+    # The ribs are one internal solid infill line wide, 0.42 mm, so that Orca prints them as a single line:
+    # shrinking them by a little more than half of that leaves nothing.
     for s in ribs:
-        box = ShapelyPolygon([(p.x, p.y) for p in s.expolygon.contour.points]).minimum_rotated_rectangle
-        x, y = box.exterior.coords.xy
-        sides = sorted({round(((x[i + 1] - x[i]) ** 2 + (y[i + 1] - y[i]) ** 2) ** 0.5) for i in range(4)})
-        assert abs(sides[0] - mm(0.9)) < mm(0.01) or len(s.expolygon.contour.points) > 4  # crossings merge strips
+        assert s.expolygon.offset(-mm(0.22)) == []
+        assert s.expolygon.offset(-mm(0.20)) != []
 
 
 def test_the_other_surfaces_are_kept_as_they_were(plugin):
@@ -137,6 +137,15 @@ def test_the_ribs_width_follows_the_setting(plugin):
         run(plugin, [layer], config={"rib_lines": lines})
         areas.append(sum(s.expolygon.area() for s in region.fill_surfaces.filter_by_type(SurfaceType.stInternalSolid)))
     assert 2.5 < areas[1] / areas[0] < 3.1
+
+
+def test_the_plugin_asks_for_narrow_solid_infill_detection(plugin):
+    from conftest import SurfaceType
+    layer, region, _ = make_layer(plugin)
+    result = run(plugin, [layer], narrow="0")
+    assert result.status == "failure"
+    assert "Detect narrow internal solid infill" in result.message
+    assert not region.fill_surfaces.filter_by_type(SurfaceType.stInternalSolid)
 
 
 def test_nothing_changes_at_other_steps_or_without_sparse_infill(plugin):

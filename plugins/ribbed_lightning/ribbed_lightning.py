@@ -21,8 +21,8 @@ square lattice fixed in the object's frame, so the ribs of consecutive layers st
   left out.
 
 At Step.posPrepareInfill, after Orca has classified the fill surfaces and before it draws the fills, each
-rib is cut out of the sparse infill area as a narrow strip of internal solid infill, which Orca then
-prints like any other solid infill. The cells between the ribs keep the sparse pattern and density of the
+rib is cut out of the sparse infill area as a strip of internal solid infill one line wide. With "Detect
+narrow internal solid infill" on, Orca prints such a strip as a single line along it. The cells between the ribs keep the sparse pattern and density of the
 process; Lightning is the intended one, and its branches end on the ribs where they meet them.
 
 Enable it in the process preset (Others > Slicing Pipeline Plugin, in Advanced mode); its settings are in
@@ -36,7 +36,7 @@ import orca
 _DEFAULTS = {
     "rib_spacing_mm": 16.0,  # grid of ribs where the infill is wide
     "tie_spacing_mm": 8.0,   # ties across walls and between close pockets; rounded so the rib spacing is a multiple
-    "rib_lines": 2,          # width of a rib, in sparse infill line widths
+    "rib_lines": 1,          # width of a rib, in internal solid infill line widths; 1 prints as a single line
     "rib_angle_deg": 0.0,    # direction of the first family of ribs; 0 runs along the X and Y axes
 }
 
@@ -246,6 +246,13 @@ class RibbedLightning(orca.slicing.SlicingPipelineCapabilityBase):
         if rib_spacing_mm <= 0 or tie_spacing_mm <= 0:
             return orca.ExecutionResult.skipped("Ribbed Lightning: rib spacing is zero")
 
+        # A strip one line wide is printed as a single line only by Orca's narrow solid infill; the
+        # rectilinear solid pattern would cross it with short zigzags, or leave it out.
+        if str(ctx.config_value("detect_narrow_internal_solid_infill")).strip().lower() in ("0", "false"):
+            return orca.ExecutionResult.failure(
+                orca.PluginResult.RecoverableError,
+                'Ribbed Lightning needs "Detect narrow internal solid infill" (Strength > Infill) to be on.')
+
         mm = 1.0 / orca.slicing.unscale(1)   # scaled units per mm, from the live scale
         nozzle = _mm_value(ctx.config_value("nozzle_diameter"), 0.4) or 0.4
         rib_spacing, tie_spacing = round(rib_spacing_mm * mm), round(tie_spacing_mm * mm)
@@ -266,6 +273,7 @@ class RibbedLightning(orca.slicing.SlicingPipelineCapabilityBase):
                 width = _mm_value(region.config_value("sparse_infill_line_width"), nozzle) \
                     or _mm_value(region.config_value("line_width"), nozzle) or 1.125 * nozzle
                 min_length = round(2 * width * mm)
+                solid_width = _mm_value(region.config_value("internal_solid_infill_line_width"), nozzle) or width
 
                 # The lattice frame: rotate the area so that the lattice lines are axis aligned.
                 area = [[rotate_point(p, cos_a, -sin_a) for p in ring] for e in sparse for ring in _rings(e)]
@@ -278,7 +286,7 @@ class RibbedLightning(orca.slicing.SlicingPipelineCapabilityBase):
                 if not segments:
                     continue
 
-                half_width = rib_lines * width * mm / 2
+                half_width = rib_lines * solid_width * mm / 2
                 cutters = []
                 for a, b in segments:
                     ring = [rotate_point(p, cos_a, sin_a) for p in strip((a, b), half_width)]
